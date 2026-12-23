@@ -20,7 +20,7 @@ We evaluated six fusion methods for tomato brown rugose fruit virus (ToBRFV) scr
 
 ## Architecture
 
-[![ERCT architecture. A shared EfficientNet-B0 encodes the RGB and NIR images. The error model estimates a correction for each NIR channel. The classifier uses both the original measurement and its correction.](docs/erct-architecture.png)](docs/erct-architecture.png)
+[![ERCT architecture. A shared EfficientNet-B0 encodes the RGB and NIR images. The error model estimates a correction for each NIR channel. The classifier uses both the original measurement and its correction.](docs/erct-architecture.png?v=90bbecd)](docs/erct-architecture.png)
 
 **Figure 2.** The default `full` model, from left to right. Blue arrows trace RGB features, orange arrows trace NIR measurements and corrections, and gray arrows show how the model estimates errors and predicts the class. [Open the full-size diagram](docs/erct-architecture.png).
 
