@@ -117,7 +117,9 @@ def encode(source, ids, encoder, norm, training):
                 rgb_rows.append(features[0])
             nir_rows[j].append(features[1])
         if start % 100 == 0:
-            print("训练集" if training else "验证集", start + len(batch), "/", len(ids), flush=True)
+            print(
+                "Training" if training else "Validation", start + len(batch), "/", len(ids), flush=True
+            )
     return torch.cat(rgb_rows), [torch.cat(rows) for rows in nir_rows], torch.cat(quality, dim=1)
 
 

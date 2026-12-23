@@ -1,61 +1,71 @@
 <div align="center">
 
-# ERCT · 番茄植株双模态筛查
+# ERCT-Tomato
 
-**基于近红外特征校正与增量融合的番茄褐色皱果病毒侵染植株双模态筛查**
+**Channel-wise error correction for robust RGB–NIR fusion in tomato virus screening**
 
-[研究问题](#研究问题)　/　[网络结构](#网络结构)　/　[论文结果](#论文结果)　/　[复现实验](#复现实验)　/　[数据与许可](#数据与许可)
+[Overview](#overview) · [Architecture](#architecture) · [Validation results](#validation-results) · [Reproduction guide](#reproduction-guide) · [Data and licenses](#data-and-licenses)
 
 </div>
 
-## 研究问题
+## Overview
 
-**当近红外图像严重退化时，加入这一路信息还能超过单 RGB 模型吗？**
+**Can a noisy or blurred near-infrared image still improve screening over RGB alone?**
 
-番茄叶片和温室背景颜色相近时，800 nm 近红外图像常能显出可见光图像中难以辨认的叶缘。噪声可能干扰叶面纹理，同时保留叶片与背景之间的亮度差。直接拼接两路特征会把干扰一并带入分类器，而给整条近红外分支降权又可能削弱仍然有用的轮廓信息。
+When tomato leaves blend into the greenhouse background in an RGB image, an 800 nm near-infrared (NIR) image can reveal their outlines. Noise may obscure leaf texture while leaving the edges visible. Direct concatenation passes that noise to the classifier, while downweighting the entire NIR branch can weaken the edge information that remains.
 
-ERCT 以同株 RGB 特征和两幅图像的质量统计量为依据，**逐通道校正近红外特征，再让分类器分别利用实测值和校正增量**。在论文图 6 比较的 6 种融合方法中，只有 ERCT 在原图和全部 10 档近红外干扰下的三次训练平均宏 F1 都高于单 RGB 基准。
+Evidence-Retaining Conditional Error Correction (ERCT) uses the paired RGB image and quality statistics from both images to estimate a correction for each NIR feature channel. The classifier learns separate weights for **the measured feature and its signed correction**.
 
-## 网络结构
+We evaluated six fusion methods for tomato brown rugose fruit virus (ToBRFV) screening. On the validation set, only ERCT achieved a higher mean macro F1 than RGB alone on the original images and at **all 10 levels of NIR degradation**. At the highest noise level, ERCT scored **83.47%**, compared with **81.64%** for RGB alone and **70.35%** for direct concatenation.
 
-[![论文图 2。共享并冻结的 EfficientNet-B0 分别提取 RGB 和近红外特征，条件参数网络逐通道估计误差，分类器融合近红外实测特征与校正增量。](docs/erct-architecture.png)](docs/erct-architecture.png)
+## Architecture
 
-**图 2　ERCT 双模态筛查模型。** 蓝线表示 RGB 路径，橙线表示近红外（NIR）路径，灰线表示条件参数计算和融合分类。点击图片可查看原图。下文按图中从左到右的三个模块介绍默认配置 `full`。
+[![ERCT architecture. A shared EfficientNet-B0 encodes the RGB and NIR images. The error model estimates a correction for each NIR channel. The classifier uses both the original measurement and its correction.](docs/erct-architecture.png)](docs/erct-architecture.png)
 
-### 1. 双分支特征提取
+**Figure 2.** The default `full` model, from left to right. Blue arrows trace RGB features, orange arrows trace NIR measurements and corrections, and gray arrows show how the model estimates errors and predicts the class. [Open the full-size diagram](docs/erct-architecture.png).
 
-两台相机的视场不同，同一片叶子在两幅图像中的位置可能错开。因此，两个分支先独立提取整株特征，再在特征向量上融合。
+### 1. Extract features from both images
 
-- **输入。** 同株、同日的 RGB 图像和 800 nm 近红外图像分别等比缩放、居中补零至 224 × 224 像素。近红外灰度图复制为 3 个通道。程序先统计图像质量，再用各模态训练集原图的通道均值和标准差处理像素。
-- **编码。** 两个分支共享冻结的 ImageNet 预训练 EfficientNet-B0。移除原分类层后，每路得到 7 × 7 × 1,280 的特征图。全局平均池化（GAP）后，分别按各模态训练集特征的全局均值和极差进行中心化与缩放，得到 1,280 维 RGB 特征 `r` 和 1,280 维近红外实测特征 `n`。
+The two cameras have different fields of view, so the same leaf may appear at different pixel positions. ERCT encodes each view independently and combines the resulting plant-level features.
 
-### 2. 条件误差估计与逐通道校正
+- **Inputs.** Each pair shows the same plant on the same day. The preprocessing pipeline resizes each image while preserving its aspect ratio, centers it on a black 224 × 224 canvas, and replicates the grayscale NIR channel three times. It measures image quality before normalizing pixels with per-channel means and standard deviations from the original training images of each modality.
+- **Shared encoder.** Both views pass through the same frozen EfficientNet-B0 pretrained on ImageNet. Global average pooling (GAP) reduces each 7 × 7 × 1,280 feature map to a vector of length 1,280. For each modality, the pipeline subtracts the global training feature mean and divides by the training feature range. The resulting vectors are the RGB features `r` and the measured NIR features `n`.
 
-模型在补零后的整幅图像上计算 5 项统计量，包括灰度均值、灰度标准差、水平与垂直方向相邻像素绝对差均值之和、低灰度（≤ 1/255）与高灰度（≥ 254/255）像素各自的比例。两路统计量按训练集原图、加噪图和模糊图的统计结果进行标准化，构成 10 维向量 `q`。论文使用完整图像对，因此两维模态可用标记 `m` 均为 1。
+### 2. Estimate and correct NIR errors
 
-| 运算 | 输入与输出 | 作用 |
+ERCT computes five statistics over each padded image on a 0–1 intensity scale.
+
+- **Brightness and contrast** are the mean and standard deviation of grayscale intensity.
+- **Local variation** is the sum of two mean absolute differences, one between horizontally adjacent pixels and one between vertically adjacent pixels.
+- **Dark and bright pixel fractions** count the proportions of pixels at or below 1/255 and at or above 254/255, respectively.
+
+The pipeline standardizes these statistics using original, noisy, and blurred training images. The ten values from the two images form `q`. Two flags `m` indicate which images are available. Both flags are set to one for the complete pairs used in the study.
+
+| Stage | Operation | Purpose |
 |:--|:--|:--|
-| 条件特征拼接 | `[r, q, m]`，1,280 + 10 + 2 = **1,292** 维 | 这一路同时通向参数网络和分类器。近红外图像通过质量统计量参与参数估计。 |
-| 条件参数网络 | 全连接层 1,292 → 128，ReLU，全连接层 128 → 6,400 | 将输出拆成 5 组，每组对应 1,280 个通道。 |
-| 误差建模 | 条件中心 μ、中心误差方差 P、观测误差方差 R、观测偏置 b、误差相关系数 ρ | 两个方差经 Softplus 变换并加上 0.0001，相关系数通过 0.95 × tanh 限幅。 |
-| 逐通道校正 | 近红外实测特征 `n` → 校正值 `estimate` → 校正增量 `transport` | 根据两类误差的方差与协方差确定各通道增益，对去偏观测值和条件中心加权。 |
+| Conditioning | Concatenate `[r, q, m]` into 1,292 values | Supply the error model and classifier with RGB features, image quality, and availability. |
+| Parameter estimation | 1,292 → 128 → ReLU → 6,400 | Predict five parameters for each of the 1,280 NIR channels. |
+| Error model | Reference μ, bias b, reference error variance P, measurement error variance R, and error correlation ρ | Apply Softplus and add 0.0001 to keep each variance positive. Scale the tanh output by 0.95 to bound the correlation. |
+| Channel correction | Compute the gain K from the two variances and their covariance | Combine the reference with the bias-corrected measurement to obtain `estimate`. |
 
-图中 5 个分支按运算路径排列。代码按 `[μ, u_P, u_R, b, u_ρ]` 的顺序拆分参数网络输出，再对相应参数作变换。1,280 维近红外实测特征 `n` 在校正和分类时使用，不进入条件参数网络。
+The diagram groups the five branches by operation. The [implementation](erct/model.py) splits the network output in the order `[μ, u_P, u_R, b, u_ρ]` before applying the transformations. The error model sees NIR quality statistics. The full measured vector `n` enters the correction step and the classifier.
 
-### 3. 实测特征与校正增量融合
+### 3. Classify the measurement and its correction together
 
-沿图底部的橙线，`n` 一路直接进入分类器，另一路参与校正。模型用校正值减去实测值，得到有正负方向的增量 `δ = estimate − n`。例如，某通道从 0.2 上调到 0.4 与从 0.6 下调到 0.4，校正值相同，增量却分别为 +0.2 和 −0.2。保留两项后，分类器可以分别学习原始响应与调整方向的权重。
+Follow the lower orange path in Figure 2. One branch carries the measured features directly to the classifier. The other computes the signed correction `δ = estimate − n`, called `transport` in the code.
 
-分类器按 `[r, n, δ, q, m]` 的顺序拼接特征，将 **3,852 维**向量映射为健康组和侵染组两个得分，取较大得分对应的组别。条件参数网络和分类层分别含 991,104 和 7,706 个可训练参数，合计 **998,810** 个。
+For example, changing 0.2 to 0.4 and changing 0.6 to 0.4 yield the same estimate. The corrections are **+0.2** and **−0.2**, respectively. Keeping both the measurement and the correction lets the classifier distinguish these cases.
 
-**训练与推理。** 训练时，模型用同一次采集的近红外原图特征作为误差估计的参考，将分类交叉熵与权重为 0.05 的误差负对数似然损失相加。推理时只需当前的一对图像，无需另行采集清晰的近红外参考图。
+A linear layer maps the **3,852** values in `[r, n, δ, q, m]` to two scores. The higher score determines the predicted class, healthy or infected. The model has **998,810 trainable parameters**, with 991,104 in the error model and 7,706 in the classifier.
 
-[图像预处理与质量统计](erct/pixels.py) · [共享骨干网络](erct/encoder.py) · [校正、融合与损失](erct/model.py) · [训练过程](erct/engine.py)
+During training, the original NIR features from the same observation serve as the target for the error model. The loss combines classification cross-entropy with the joint negative log-likelihood of the errors, weighted by 0.05. At inference, ERCT needs only the current RGB–NIR pair.
+
+[Preprocessing](erct/pixels.py) · [Shared encoder](erct/encoder.py) · [Correction, fusion, and loss](erct/model.py) · [Training loop](erct/engine.py)
 
 <details>
-<summary><b>用模拟特征检查网络维度和校正方向</b></summary>
+<summary><b>Check the feature dimensions and correction direction without downloading images</b></summary>
 
-安装依赖后，可在仓库根目录运行以下示例。示例用随机张量模拟池化和归一化后的特征，无需下载图像或权重。`estimate` 对应校正值，`transport` 对应校正增量。
+After [installing the dependencies](#install-the-dependencies), run this example from the repository root. It uses random tensors in place of encoder outputs and requires no pretrained weights.
 
 ```python
 import torch
@@ -68,59 +78,57 @@ present = torch.ones(2, 2, dtype=torch.bool)
 
 with torch.no_grad():
     out = model([r, n], quality, present)
+    torch.testing.assert_close(out["transport"], out["estimate"] - n)
+    fused = torch.cat([r, n, out["transport"], *quality, present.float()], dim=1)
+    torch.testing.assert_close(model.classifier(fused), out["logits"])
 
-torch.testing.assert_close(out["transport"], out["estimate"] - n)
-fused = torch.cat([r, n, out["transport"], *quality, present.float()], dim=1)
-torch.testing.assert_close(model.classifier(fused), out["logits"])
 print(fused.shape, out["logits"].shape)  # torch.Size([2, 3852]) torch.Size([2, 2])
 ```
 
 </details>
 
-## 论文结果
+## Validation results
 
-以下为论文第 3 节的**验证集**结果。33 盆植株提供 338 对图像。试验固定 RGB 输入，分别对近红外图像施加 5 级高斯噪声和 5 级高斯模糊。每档报告 3 次独立训练的均值，退化均值对 10 档等权平均，原图单列。
+The validation set contains **338 image pairs from 33 plants**. We kept RGB fixed and applied each degradation separately to the NIR image. The [evaluation code](erct/data.py) uses five standard deviations for Gaussian noise (0.02, 0.05, 0.10, 0.20, 0.30 on a 0–1 scale) and five for Gaussian blur (0.5, 1, 2, 3, 5 pixels).
 
-### 哪些方法在强干扰下仍能超过单 RGB？
+The table summarizes **macro F1 (%)** from Figure 6 of the paper. Each score is the mean of three training runs. The degraded mean weights all ten levels equally and excludes the original images. The last column counts the levels at which a method's mean score exceeded the RGB-only baseline.
 
-下表根据论文图 6 汇总宏 F1（%）。强噪声的标准差为 0.30，强模糊的标准差为 5 像素。末列统计 10 档干扰中宏 F1 均值高于单 RGB 的档数。
-
-| 方法 | 原图 | 强噪声 | 强模糊 | 退化均值 | 正增益档数 |
+| Method | Original | Noise σ = 0.30 | Blur σ = 5 px | Degraded mean | Levels above RGB |
 |:--|--:|--:|--:|--:|--:|
-| 单 RGB | 81.64 | 81.64 | 81.64 | 81.64 | 基准 |
-| 直接拼接 | **87.46** | 70.35 | 80.79 | 81.75 | 6/10 |
+| RGB only | 81.64 | 81.64 | 81.64 | 81.64 | Baseline |
+| Direct concatenation | **87.46** | 70.35 | 80.79 | 81.75 | 6/10 |
 | QMF | 83.38 | 79.97 | 81.02 | 81.22 | 3/10 |
 | PDF | 85.68 | 77.42 | 81.65 | 81.59 | 6/10 |
 | CoRiM | 85.48 | 72.74 | 81.56 | 80.67 | 4/10 |
 | TCVC | 85.94 | 80.73 | 68.15 | 80.55 | 5/10 |
 | **ERCT** | 84.58 | **83.47** | **83.01** | **83.99** | **10/10** |
 
-原图上，直接拼接取得最高宏 F1。噪声标准差增至 0.30 时，直接拼接降至 70.35%，ERCT 仍达到 **83.47%**，比单 RGB 高 **1.83 个百分点**。在 188 对侵染组验证图像中，ERCT 比直接拼接平均少漏判 58 对。
+Direct concatenation scored highest on the original pairs. At the highest noise level, ERCT exceeded RGB alone by **1.83 percentage points**. Among the 188 validation pairs from infected plants, ERCT missed **58 fewer pairs per run** on average than direct concatenation.
 
-10 档干扰下，ERCT 相对单 RGB 的平均增益为 **2.35 个百分点**。按盆分组配对重抽样 10,000 次，得到的 99% 置信区间为 [−3.99, 9.31] 个百分点。逐档正增益描述的是本验证集上各档的三次训练均值。
+Across the ten levels, ERCT gained **2.35 percentage points** over RGB alone. A paired bootstrap with 10,000 resamples at the plant level gave a 99% confidence interval of [−3.99, 9.31] percentage points for this mean gain.
 
 <details>
-<summary><b>论文表 3 · ERCT 与 4 种已有融合方法的详细比较</b></summary>
+<summary><b>Table 3. Validation accuracy, macro F1, and AUROC for five fusion methods</b></summary>
 
-准确率和宏 F1 以百分数计，降幅以百分点计。± 后为 3 次训练的样本标准差。粗体表示表内最优值。
+Accuracy and macro F1 are percentages. The drop in macro F1 is in percentage points (pp). Values after ± are sample standard deviations across three runs. Bold marks the best value in each column.
 
-| 方法 | 原图准确率 ↑ | 原图宏平均 F1 ↑ | 退化准确率 ↑ | 退化宏平均 F1 ↑ | 降幅 ↓ | 退化后 AUROC ↑ |
+| Method | Original accuracy ↑ | Original F1 ↑ | Degraded accuracy ↑ | Degraded F1 ↑ | Drop (pp) ↓ | Degraded AUROC ↑ |
 |:--|--:|--:|--:|--:|--:|--:|
-| QMF（2023，ICML） | 83.43 | 83.38 ± 0.01 | 81.37 | 81.22 ± 0.13 | 2.16 | 0.9028 |
-| PDF（2024，ICML） | 85.70 | 85.68 ± 0.61 | 81.79 | 81.59 ± 0.12 | 4.08 | 0.9085 |
-| CoRiM（2026，CVPR） | 85.50 | 85.48 ± 0.30 | 80.94 | 80.67 ± 0.20 | 4.81 | 0.9027 |
-| TCVC（2025，Neurocomputing） | **86.00** | **85.94 ± 0.54** | 80.78 | 80.55 ± 1.18 | 5.39 | 0.9105 |
-| **ERCT（本文）** | 84.71 | 84.58 ± 0.56 | **84.14** | **83.99 ± 1.05** | **0.59** | **0.9195** |
+| QMF (ICML 2023) | 83.43 | 83.38 ± 0.01 | 81.37 | 81.22 ± 0.13 | 2.16 | 0.9028 |
+| PDF (ICML 2024) | 85.70 | 85.68 ± 0.61 | 81.79 | 81.59 ± 0.12 | 4.08 | 0.9085 |
+| CoRiM (CVPR 2026) | 85.50 | 85.48 ± 0.30 | 80.94 | 80.67 ± 0.20 | 4.81 | 0.9027 |
+| TCVC (Neurocomputing 2025) | **86.00** | **85.94 ± 0.54** | 80.78 | 80.55 ± 1.18 | 5.39 | 0.9105 |
+| **ERCT** | 84.71 | 84.58 ± 0.56 | **84.14** | **83.99 ± 1.05** | **0.59** | **0.9195** |
 
 </details>
 
-## 复现实验
+## Reproduction guide
 
-本仓库提供 ERCT 和 8 个对照配置的 CPU 实现。以下命令复现 ERCT、单 RGB、单近红外和直接拼接的训练与验证流程。QMF、PDF、CoRiM 和 TCVC 的结果取自论文，仓库未收录这 4 种方法的第三方源码。论文使用 GPU 训练，跨设备运行可能产生数值差异。
+This repository provides a CPU implementation of ERCT and eight comparison configurations. The commands below train and validate ERCT, RGB only, NIR only, and direct concatenation. The QMF, PDF, CoRiM, and TCVC scores come from the paper. Their third-party implementations are outside this repository. The paper used GPUs, so the CPU results may differ slightly.
 
-### 1. 安装环境
+### Install the dependencies
 
-论文使用 Python 3.10.12。请在独立环境中安装依赖。最后一条命令可在无数据、无权重的环境下检查模型和训练过程。
+The experiments used Python 3.10.12. Run the following commands in a Bash shell. The unit tests use synthetic inputs and the bundled split file, so you can run them before downloading the dataset or encoder weights.
 
 ```bash
 git clone https://github.com/eugritine/ERCT-Tomato.git
@@ -132,57 +140,76 @@ python -m pip install -r requirements.txt
 python -m unittest discover -s tests -v
 ```
 
-### 2. 准备图像和预训练权重
+### Prepare the images and encoder weights
 
-从 [Zenodo 数据集页面](https://doi.org/10.5281/zenodo.17244968) 下载 `TOBRFV-LMID.zip`，放在 `data/` 下，保留压缩包原状。以下命令下载官方权重并建立特征缓存。
+Create the local data and weights directories.
 
 ```bash
 mkdir -p data weights
+```
+
+Download `TOBRFV-LMID.zip` from [Zenodo](https://doi.org/10.5281/zenodo.17244968). Save the original archive as `data/TOBRFV-LMID.zip` without extracting or repacking it. Then download the pretrained EfficientNet-B0 weights and build the feature cache.
+
+```bash
 curl -fL https://download.pytorch.org/models/efficientnet_b0_rwightman-7f5810bc.pth \
   -o weights/efficientnet_b0.pth
 python -m erct prepare --archive data/TOBRFV-LMID.zip --weight weights/efficientnet_b0.pth
 ```
 
-程序校验压缩包和权重的 SHA-256，按[固定划分](erct/split.json)读取图像。按盆划分可使同一植株不同日期的观测始终属于同一子集。所有归一化参数仅由训练集估计，特征缓存保存在 `runs/features.pt`。
+The preparation step verifies the SHA-256 checksums of the archive and weights, reads the [fixed split](erct/split.json), and saves the features to `runs/features.pt`. It fits all normalization parameters on the training set.
 
-| 论文表 1 | 盆数 | 健康组图像对 | 侵染组图像对 | 合计 |
+**Table 1.** Each plant belongs to one subset across all observation dates. Each image pair inherits the plant's healthy or infected label from the dataset.
+
+| Subset | Plants | Healthy pairs | Infected pairs | Total pairs |
 |:--|--:|--:|--:|--:|
-| 训练集 | 100 | 462 | 523 | 985 |
-| 验证集 | 33 | 150 | 188 | 338 |
-| 测试集 | 34 | 151 | 187 | 338 |
+| Training | 100 | 462 | 523 | 985 |
+| Validation | 33 | 150 | 188 | 338 |
+| Test | 34 | 151 | 187 | 338 |
+| **Total** | **167** | **763** | **898** | **1,661** |
 
-公开运行入口仅读取训练集和验证集，表中的测试集数量用于说明数据划分。样本标签来自番茄褐色皱果病毒（ToBRFV）数据集中的健康组与侵染组。
+The public split file and command-line tools cover **training and validation only**. The test row documents the held-out subset used in the paper.
 
-### 3. 训练与评估
+### Train and evaluate
 
-先运行 3 步检查本地流程。正式实验按原图、噪声图和模糊图的顺序循环训练，使用 Adam 优化器的 AMSGrad 变体，每次训练更新 2 330 步。
+First, check the pipeline with three training steps on the cached features.
 
 ```bash
 python -m erct train --steps 3 --out runs/check
+```
+
+For the full comparison, train each model for 2,330 updates with each of the three seeds. Training cycles through original, noisy (σ = 0.10), and blurred (σ = 1 pixel) NIR images using Adam with AMSGrad.
+
+```bash
 python -m erct train --roles full RGB_only NIR_only raw_concat --seeds 17 29 43
 python -m erct.summary --roles full RGB_only NIR_only raw_concat
 ```
 
-每次运行在 `runs/experiments/模型名/seed种子_step步数/` 下生成模型文件 `model.pt` 与验证结果 `metrics.json`。后者逐条件记录准确率、宏平均 F1、两组召回率和混淆矩阵。混淆矩阵的行表示真实类别，列表示预测类别，顺序为健康组、侵染组。汇总命令读取 3 个种子的完整训练结果，将比例转换为百分数。再次运行时可用 `--out` 指定新目录。
+Each run writes two files to `runs/experiments/<role>/seed<seed>_step<steps>/`.
+
+- `model.pt` contains the learned weights and preprocessing statistics.
+- `metrics.json` records accuracy, macro F1, class recall, and a confusion matrix for each condition. Rows represent true classes and columns represent predictions, with healthy first and infected second.
+
+The summary command reads the three full runs for each requested model and reports macro F1 as a percentage. To repeat an experiment, pass the same new `--out` directory to both the training and summary commands.
 
 <details>
-<summary><b>展开全部模型配置</b></summary>
+<summary><b>All nine model configurations</b></summary>
 
-| 命令参数 | 实验设置 |
+| Argument to `--roles` | Configuration |
 |:--|:--|
-| `full` | ERCT，保留实测特征与校正增量 |
-| `RGB_only`、`NIR_only` | 只使用可见光或近红外特征 |
-| `raw_concat` | 两路实测特征、质量统计量与模态标记直接拼接 |
-| `mean_only` | 近红外分支仅向分类层提供校正后的估计值 |
-| `zero_C_widened` | 将误差协方差置零并增加隐藏层宽度 |
-| `no_NLL` | 保留模型结构，仅用分类损失训练 |
-| `raw_capacity` | 使用可训练参数量相近的多层感知机 |
-| `raw_shared_aux` | 共享误差估计辅助监督，分类层使用实测特征与上下文隐藏表示 |
+| `full` | ERCT with measured NIR features and signed corrections |
+| `RGB_only` | Linear classifier on RGB features |
+| `NIR_only` | Linear classifier on NIR features |
+| `raw_concat` | Direct concatenation of both feature vectors, quality statistics, and availability flags |
+| `mean_only` | Pass only the corrected NIR estimate from the NIR branch to the classifier |
+| `zero_C_widened` | Fix the error covariance at zero and widen the hidden layer |
+| `no_NLL` | Train the full architecture with classification loss alone |
+| `raw_capacity` | Multilayer perceptron with a trainable parameter count similar to ERCT |
+| `raw_shared_aux` | Use the same auxiliary error loss and classify the measured features together with the hidden representation of the conditioning network |
 
 </details>
 
-## 数据与许可
+## Data and licenses
 
-- **代码**采用 [MIT 许可](LICENSE)。
-- **图像与划分**来自 Yılmaz 等发布的 [ToBRFV 纵向多光谱图像数据集](https://doi.org/10.5281/zenodo.17244968)。图 2 的两幅输入示例取自该数据集。本项目从原始采集信息中筛选配对观测，按盆分组后整理为划分索引。数据及其衍生索引遵循 [知识共享署名 4.0 国际许可](https://creativecommons.org/licenses/by/4.0/deed.zh-hans)。使用数据时请引用原始数据集。
-- **预训练权重**来自 [PyTorch 官方模型库](https://download.pytorch.org/models/efficientnet_b0_rwightman-7f5810bc.pth)。图像、权重及训练缓存由使用者在本地准备。
+- **Code.** The source code is available under the [MIT License](LICENSE).
+- **Images and split indices.** The input examples in Figure 2 come from the [ToBRFV-Longitudinal Multispectral Image Dataset](https://doi.org/10.5281/zenodo.17244968) by Yılmaz et al. (Zenodo, 2026, version 1). We resized the two examples for the diagram and derived the split indices by matching observations and grouping them by plant. The images and derived indices are available under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Please cite the original dataset when using these data.
+- **Pretrained weights.** The preparation instructions use the [official PyTorch EfficientNet-B0 weights](https://download.pytorch.org/models/efficientnet_b0_rwightman-7f5810bc.pth). The dataset, weights, and generated feature cache stay on your machine.

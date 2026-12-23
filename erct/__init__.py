@@ -1,1 +1,1 @@
-"""番茄可见光与近红外特征融合。"""
+"""RGB and near-infrared feature fusion for tomato virus screening."""

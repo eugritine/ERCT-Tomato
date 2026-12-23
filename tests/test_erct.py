@@ -1,4 +1,4 @@
-"""无需外部文件的模型、划分和训练测试。"""
+"""Test the model, data split and training loop without external files."""
 
 import io
 import unittest

@@ -1,4 +1,4 @@
-"""可见光与近红外双模态分类实验。"""
+"""Run classification experiments on paired RGB and near-infrared images."""
 
 import argparse
 import json
@@ -63,10 +63,14 @@ def run(cache, role, seed, steps, out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    prep = sub.add_parser("prepare", help="从数据压缩包提取训练和验证特征")
+    prep = sub.add_parser(
+        "prepare", help="Extract training and validation features from the ZIP archive"
+    )
     prep.add_argument("--archive", type=Path, required=True)
     prep.add_argument("--weight", type=Path, required=True)
-    fit = sub.add_parser("train", help="训练模型并评估原图和十种干扰条件")
+    fit = sub.add_parser(
+        "train", help="Train models and evaluate them on clean images and ten NIR degradation conditions"
+    )
     for p in (prep, fit):
         p.add_argument("--cache", type=Path, default=Path("runs/features.pt"))
     fit.add_argument("--roles", nargs="+", choices=ROLES, default=["full"])
@@ -78,17 +82,17 @@ def main():
     torch.use_deterministic_algorithms(True)
     if a.command == "prepare":
         if a.cache.exists():
-            parser.error("缓存已存在，请指定新的 --cache")
+            parser.error("Cache file already exists. Specify a new path with --cache.")
         prepare(a.archive, a.weight, a.cache)
         return
     if not 1 <= a.steps <= 2330:
-        parser.error("训练步数应为 1 至 2330")
+        parser.error("--steps must be between 1 and 2330.")
     cache = torch.load(a.cache, map_location="cpu", weights_only=True)
     for role in a.roles:
         for seed in a.seeds:
             out = a.out / role / f"seed{seed}_step{a.steps}"
             if out.exists():
-                parser.error(f"{out} 已存在，请指定新的 --out")
+                parser.error(f"{out} already exists. Specify a new directory with --out.")
             run(cache, role, seed, a.steps, out)
 
 
