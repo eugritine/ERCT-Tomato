@@ -1,4 +1,4 @@
-"""Same error-supervised RGB context, raw evidence readout, no correction input."""
+"""Ablation using raw features and the error model's hidden state."""
 
 import math
 import torch
@@ -13,11 +13,10 @@ class RawSharedAux(nn.Module):
         reference = ConditionalErrorTransport(seed, "full")
         self.context = reference.context
         self.moments = reference.moments
-        # Preserve the corresponding raw/quality coefficients and the first128
-        # correction-slot coefficients as the context coefficients; no tuning.
         with torch.random.fork_rng(devices=[]):
             torch.manual_seed(seed + 18000)
             self.classifier = nn.Linear(2 * D + 128 + 12, 2)
+        # Initialize the hidden-state weights from the first 128 correction columns.
         columns = (
             list(range(2 * D)) + list(range(2 * D, 2 * D + 128)) + list(range(3 * D, 3 * D + 12))
         )
@@ -37,8 +36,6 @@ class RawSharedAux(nn.Module):
         r = EPS + F.softplus(logr)
         rho = RHO_LIMIT * torch.tanh(rhologit)
         c = rho * torch.sqrt(p * r)
-        # The class path shares hidden with the error objective, but reads no
-        # moments, estimated feature, innovation, gain or transport.
         logits = self.classifier(torch.cat((observed[0], observed[1], hidden, statistics, mask), 1))
         nll = None
         if teacher is not None:

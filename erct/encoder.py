@@ -1,4 +1,4 @@
-"""Original frozen B0 classes with an explicitly supplied ImageNet artifact."""
+"""Extract features with a frozen EfficientNet-B0 pretrained on ImageNet."""
 
 import hashlib
 from pathlib import Path
@@ -42,7 +42,7 @@ def pretrained_state():
 class ViewBranch(nn.Module):
     def __init__(self, seed):
         super().__init__()
-        # Classifier initialization does not depend on fusion-method RNG usage.
+        # Use the same initialization across fusion methods.
         with torch.random.fork_rng(devices=[]):
             torch.manual_seed(seed)
             network = efficientnet_b0(weights=None)

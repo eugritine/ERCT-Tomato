@@ -1,4 +1,4 @@
-"""Explicit transformed TRAIN tensors; no data loaders, fitting or device migration."""
+"""Cached training features for clean, noisy and blurred NIR images."""
 
 import copy
 import torch

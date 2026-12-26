@@ -1,4 +1,4 @@
-"""Lossless model state digest including nested architecture and RNG extra-state."""
+"""Compute reproducible digests of nested model state and tensors."""
 
 import hashlib
 import json

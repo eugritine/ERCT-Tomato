@@ -10,9 +10,7 @@
 
 ## Overview
 
-**Can a noisy or blurred near-infrared image still improve screening over RGB alone?**
-
-When tomato leaves blend into the greenhouse background in an RGB image, an 800 nm near-infrared (NIR) image can reveal their outlines. Noise may obscure leaf texture while leaving the edges visible. Direct concatenation passes that noise to the classifier, while downweighting the entire NIR branch can weaken the edge information that remains.
+An 800 nm near-infrared (NIR) image can show leaf outlines that blend into the greenhouse background in RGB. Noise can obscure leaf texture while leaving edges visible. Reducing the weight of the entire NIR branch also weakens those edges.
 
 Evidence-Retaining Conditional Error Correction (ERCT) uses the paired RGB image and quality statistics from both images to estimate a correction for each NIR feature channel. The classifier learns separate weights for **the measured feature and its signed correction**.
 
@@ -22,7 +20,7 @@ We evaluated six fusion methods for tomato brown rugose fruit virus (ToBRFV) scr
 
 [![ERCT architecture. A shared EfficientNet-B0 encodes the RGB and NIR images. The error model estimates a correction for each NIR channel. The classifier uses both the original measurement and its correction.](docs/erct-architecture-en.png)](docs/erct-architecture-en.png)
 
-**Figure 2.** The default `full` model, from left to right. Blue arrows trace RGB features, orange arrows trace NIR measurements and corrections, and gray arrows show how the model estimates errors and predicts the class. [Open the full-size diagram](docs/erct-architecture-en.png).
+**Figure 2.** In the `full` model, blue arrows trace RGB features, orange arrows trace NIR measurements and corrections, and gray arrows show error estimation and classification.
 
 ### 1. Extract features from both images
 
@@ -48,13 +46,11 @@ The pipeline standardizes these statistics using original, noisy, and blurred tr
 | Error model | Reference μ, bias b, reference error variance P, measurement error variance R, and error correlation ρ | Apply Softplus and add 0.0001 to keep each variance positive. Scale the tanh output by 0.95 to bound the correlation. |
 | Channel correction | Compute the gain K from the two variances and their covariance | Combine the reference with the bias-corrected measurement to obtain `estimate`. |
 
-The diagram groups the five branches by operation. The [implementation](erct/model.py) splits the network output in the order `[μ, u_P, u_R, b, u_ρ]` before applying the transformations. The error model sees NIR quality statistics. The full measured vector `n` enters the correction step and the classifier.
+The [implementation](erct/model.py) splits the network output into `[μ, u_P, u_R, b, u_ρ]` before applying the transformations. NIR quality statistics enter the error model through `q`. The measured vector `n` enters the correction step and the classifier.
 
 ### 3. Classify the measurement and its correction together
 
-Follow the lower orange path in Figure 2. One branch carries the measured features directly to the classifier. The other computes the signed correction `δ = estimate − n`, called `transport` in the code.
-
-For example, changing 0.2 to 0.4 and changing 0.6 to 0.4 yield the same estimate. The corrections are **+0.2** and **−0.2**, respectively. Keeping both the measurement and the correction lets the classifier distinguish these cases.
+The classifier receives both the measurement `n` and the signed correction `δ = estimate − n` (`transport` in the code). This distinguishes measurements that reach the same estimate from opposite directions.
 
 A linear layer maps the **3,852** values in `[r, n, δ, q, m]` to two scores. The higher score determines the predicted class, healthy or infected. The model has **998,810 trainable parameters**, with 991,104 in the error model and 7,706 in the classifier.
 
@@ -63,9 +59,9 @@ During training, the original NIR features from the same observation serve as th
 [Preprocessing](erct/pixels.py) · [Shared encoder](erct/encoder.py) · [Correction, fusion, and loss](erct/model.py) · [Training loop](erct/engine.py)
 
 <details>
-<summary><b>Check the feature dimensions and correction direction without downloading images</b></summary>
+<summary><b>Check tensor shapes and correction direction</b></summary>
 
-After [installing the dependencies](#install-the-dependencies), run this example from the repository root. It uses random tensors in place of encoder outputs and requires no pretrained weights.
+This example uses random tensors in place of encoder outputs. Run it from the repository root after [installing the dependencies](#install-the-dependencies).
 
 ```python
 import torch
@@ -124,11 +120,11 @@ Accuracy and macro F1 are percentages. The drop in macro F1 is in percentage poi
 
 ## Reproduction guide
 
-This repository provides a CPU implementation of ERCT and eight comparison configurations. The commands below train and validate ERCT, RGB only, NIR only, and direct concatenation. The QMF, PDF, CoRiM, and TCVC scores come from the paper. Their third-party implementations are outside this repository. The paper used GPUs, so the CPU results may differ slightly.
+The CPU implementation supports ERCT and eight comparison configurations. The examples cover ERCT, RGB only, NIR only, and direct concatenation. The scores for QMF, PDF, CoRiM, and TCVC come from the paper and use separate implementations. CPU results may differ slightly from the paper's GPU runs.
 
 ### Install the dependencies
 
-The experiments used Python 3.10.12. Run the following commands in a Bash shell. The unit tests use synthetic inputs and the bundled split file, so you can run them before downloading the dataset or encoder weights.
+The experiments used Python 3.10.12. The tests use synthetic inputs and the bundled split file.
 
 ```bash
 git clone https://github.com/eugritine/ERCT-Tomato.git
@@ -141,8 +137,6 @@ python -m unittest discover -s tests -v
 ```
 
 ### Prepare the images and encoder weights
-
-Create the local data and weights directories.
 
 ```bash
 mkdir -p data weights
@@ -167,11 +161,11 @@ The preparation step verifies the SHA-256 checksums of the archive and weights, 
 | Test | 34 | 151 | 187 | 338 |
 | **Total** | **167** | **763** | **898** | **1,661** |
 
-The public split file and command-line tools cover **training and validation only**. The test row documents the held-out subset used in the paper.
+The split file and CLI cover training and validation. The paper reports the held-out test subset.
 
 ### Train and evaluate
 
-First, check the pipeline with three training steps on the cached features.
+Run three training steps on the cached features to check the pipeline.
 
 ```bash
 python -m erct train --steps 3 --out runs/check

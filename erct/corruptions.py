@@ -1,15 +1,7 @@
-"""CPU measurement corruptions for independent ToBRFV camera views.
+"""Apply intensity corruptions after resizing and before normalization.
 
-Apply to ``image_tensor`` output AFTER geometry and BEFORE train-only
-normalization. These are intensity-image faults, not reflectance/HSI changes.
-All strengths are required caller inputs: this module freezes no experimental
-parameters. Five-level indices and event identities belong to the experiment
-controller only; only returned image tensors may enter model inference.
-
-Randomness is local to a versioned SHA256 key, independent of method, worker,
-call order and global RNG state. Include the same declared ``instance`` across
-methods; the explicit camera-view namespace separates independent sensors.
-Bitwise replay is intended within the same recorded PyTorch/runtime version.
+Reuse the same seed, event, view, condition and instance across methods
+to reproduce a draw on the same PyTorch runtime.
 """
 
 from collections.abc import Mapping
@@ -67,23 +59,11 @@ def _condition(family, severity):
 
 @dataclass(frozen=True)
 class CorruptionSpec:
-    """Explicit scalar parameters for one condition, never a model input.
+    """Parameters for one view at one severity.
 
-    Required parameter dictionaries (unknown/missing fields are refused):
-    * auxiliary_intensity_gaussian_noise: sigma (intensity std, >=0).
-    * auxiliary_defocus_blur: sigma_pixels (>0), kernel_size (odd integer >=3).
-      This is an isotropic separable Gaussian approximation to defocus, with
-      replicate boundary padding; it is not a calibrated optical PSF.
-    * multiplicative_intensity_drift: gain (>=0); same gain in every channel.
-    * local_occlusion: area_fraction ([0,1]), aspect_ratio (>0, width/height),
-      fill ([0,1]); uniformly sampled legal rectangle origin, shared channels.
-      Rectangle size is rounded to pixels; impossible aspect/area is refused.
-    * single_view_missing: fill ([0,1]), severity=1 (no fictitious five levels).
-
-    Intensities are clipped to [0,1] after each fault. Kernel scale refers to
-    the resized input pixels, so record/freeze the input size with parameters.
-    Occlusion origins cover this entire tensor canvas, including any geometry
-    padding; a constant fill can coincide with existing padding intensities.
+    Noise sigma and fill values use the [0, 1] intensity scale. Gaussian
+    blur uses resized pixels and replicates edge values. Occlusion uses
+    the supplied tensor's area and a width-to-height aspect ratio.
     """
 
     family: str
@@ -121,19 +101,12 @@ class CorruptionSpec:
         object.__setattr__(self, "parameters", MappingProxyType(p))
 
     def __reduce__(self):
-        # MappingProxyType protects against accidental mutation; reconstruct
-        # from a plain mapping when a spawn-based DataLoader pickles its state.
+        # Spawned DataLoader workers need a picklable dict.
         return (type(self), (self.family, self.severity, dict(self.parameters)))
 
 
 def five_level_specs(family, parameters_by_severity):
-    """Build all five explicit levels without supplying candidate strengths.
-
-    ``parameters_by_severity`` maps integer keys 1..5 to parameter mappings.
-    The controller must predeclare ordered strengths, validation-only choices,
-    target view, input size, seed and instances before evaluation. This helper
-    checks completeness, not empirical monotonicity of every image/model.
-    """
+    """Return specs in severity order from integer keys 1 through 5."""
     if (
         not isinstance(parameters_by_severity, Mapping)
         or any(isinstance(k, bool) or not isinstance(k, Integral) for k in parameters_by_severity)
@@ -145,11 +118,7 @@ def five_level_specs(family, parameters_by_severity):
 
 
 def corruption_seed(*, base_seed, event_id, family, severity, instance=0, view):
-    """Stable nonnegative 63-bit seed for logging/replay; no Python hash().
-
-    Event ID is an opaque identity, never converted to a feature or supplied
-    to a model. Do not add method, row, worker or process IDs to this key.
-    """
+    """Derive a 63-bit seed independent of worker and sample order."""
     base_seed = _integer(base_seed, "base_seed")
     instance = _integer(instance, "instance")
     severity = _condition(family, severity)
@@ -193,11 +162,9 @@ def _image(image, view):
 
 
 def _gaussian_blur(image, sigma, size):
-    # Float64 avoids unsupported half-precision CPU convolutions. Compute the
-    # exponent via x/sigma, avoiding overflow in sigma**2. At tiny sigma the
-    # center is assigned explicitly to avoid 0/0 from squared underflow.
     radius = size // 2
     offsets = torch.arange(-radius, radius + 1, dtype=torch.float64)
+    # Divide first so large sigma values don't overflow when squared.
     kernel = torch.exp(-0.5 * (offsets / sigma).square())
     kernel[radius] = 1
     kernel = kernel / kernel.sum()
@@ -213,12 +180,7 @@ def _gaussian_blur(image, sigma, size):
 
 
 def apply_corruption(image, *, view, base_seed, event_id, spec, instance=0):
-    """Return a new same-shape/dtype CPU image; never modify input/RNG state.
-
-    Example controller order: ``image_tensor`` -> this function -> normalization
-    using clean, training-only view statistics -> image-only model inference.
-    The function neither selects a split nor accesses labels/files/models.
-    """
+    """Return a corrupted copy with the input shape and dtype."""
     _image(image, view)
     if not isinstance(spec, CorruptionSpec):
         raise ValueError("validated CorruptionSpec with explicit parameters required")
@@ -231,8 +193,7 @@ def apply_corruption(image, *, view, base_seed, event_id, spec, instance=0):
         view=view,
     )
     generator = torch.Generator(device="cpu").manual_seed(seed)
-    # Process exactly ONE channel for NIR, then repeat the result. This holds
-    # for noise as well as every deterministic spatial/intensity operator.
+    # Draw noise once for the three copies of the grayscale NIR channel.
     value = (
         image[:1].to(torch.float64).clone() if view != "RGB" else image.to(torch.float64).clone()
     )
@@ -264,14 +225,7 @@ def apply_corruption(image, *, view, base_seed, event_id, spec, instance=0):
 
 
 def apply_to_view(images, *, target_view, base_seed, event_id, spec, instance=0):
-    """Clone an image mapping and fault exactly one explicitly selected view.
-
-    Missing a view is represented by the declared constant intensity image,
-    retaining the encoder interface. At least two views must be present for
-    this scenario. No severity, label or quality-target side channel is returned.
-    Other scenarios (e.g. both independent sensors failing) must be declared
-    separately by the experiment controller, never silently enabled here.
-    """
+    """Copy all views and corrupt the target. A missing view gets a constant fill."""
     if not isinstance(images, Mapping) or target_view not in images:
         raise ValueError("image mapping must contain the explicit target view")
     if not isinstance(spec, CorruptionSpec):

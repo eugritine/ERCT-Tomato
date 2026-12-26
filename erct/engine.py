@@ -384,7 +384,7 @@ class Engine:
                 raise ValueError("matching admitted CUDA topology required")
         elif rng["Torch_CUDA"] is not None:
             raise ValueError("CPU recovery cannot silently discard CUDA RNG")
-        # No model/optimizer/global-RNG mutation occurs before all validations.
+        # Apply the checkpoint only after validating the entire state.
         self.model.load_state_dict(saved, strict=True)
         self.optimizer.load_state_dict(opt)
         for name, p in params:

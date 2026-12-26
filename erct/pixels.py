@@ -24,7 +24,7 @@ def quality_statistics(value):
 
 
 def image_tensor(raw, view, image_size=224, flip=False, return_mask=False):
-    """Unnormalized [3,H,W] intensity in [0,1]; no image-dependent metadata."""
+    """Return a [3, H, W] tensor in [0, 1] and optionally a mask of unpadded pixels."""
     if view not in VIEWS or image_size < 16:
         raise ValueError("known view and image_size >=16 required")
     with Image.open(io.BytesIO(raw)) as source:
@@ -57,7 +57,7 @@ def image_tensor(raw, view, image_size=224, flip=False, return_mask=False):
 
 
 def fit_training_normalization(dataset):
-    """Streaming clean training moments only; never fit validation/test inputs."""
+    """Compute per-channel means and standard deviations on clean training images."""
     if (
         dataset.subset != "train"
         or dataset.horizontal_flip

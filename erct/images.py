@@ -1,4 +1,4 @@
-"""Lossless interpretation of observed ToBRFV modes; never rewrites raw files."""
+"""Convert opaque grayscale RGBA images to a single intensity channel."""
 
 import numpy as np
 from PIL import Image

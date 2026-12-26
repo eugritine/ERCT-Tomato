@@ -1,4 +1,4 @@
-"""Explicit byte/CPU inputs; the caller separately attests TRAIN membership."""
+"""Prepare RGB–NIR training pairs and fit pixel and quality statistics."""
 
 import hashlib, json
 import torch

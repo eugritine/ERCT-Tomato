@@ -1,9 +1,4 @@
-"""ERCT: retain the measurement alongside a learned correction.
-
-Correlated Gaussian calculations are established primitives, not new theory.
-The moment generator sees RGB and low-dimensional physical quality only; it
-never conditions its error density on the complete observed NIR feature.
-"""
+"""ERCT classifies the measured NIR features and their signed corrections."""
 
 import math
 import torch
@@ -85,7 +80,7 @@ class ConditionalErrorTransport(nn.Module):
         if parameter.dtype != torch.float32:
             raise ValueError("FP32 candidate required")
         observed, statistics, mask = sanitize(features, quality, present, parameter)
-        # No full NIR measurement/innovation enters this density context.
+        # Predict NIR error statistics from RGB, image quality and availability.
         context = torch.cat((observed[0], statistics, mask), 1)
         chunks = self.moments(F.relu(self.context(context))).split(D, 1)
         mu, logp, logr, bias = chunks[:4]

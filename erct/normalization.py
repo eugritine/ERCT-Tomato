@@ -1,7 +1,6 @@
-"""MvCISA source Normalize convention, fitted exclusively on declared TRAIN.
+"""MvCISA feature normalization.
 
-The source subtracts the global view mean and divides by global max-minus-min;
-it is neither featurewise scaling nor a map into [0,1]. No clipping is added.
+Each view uses one mean and one range (max - min) across all training features.
 """
 
 import hashlib
